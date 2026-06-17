@@ -1,0 +1,16 @@
+# ProPainter is cloned separately (see README), not vendored
+ProPainter/
+
+# auto-downloaded model weights (~190 MB)
+weights/
+
+# per-run masks and outputs
+work/
+_probe/
+_selftest/
+
+# python
+__pycache__/
+*.pyc
+.venv/
+venv/
