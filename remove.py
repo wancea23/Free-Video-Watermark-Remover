@@ -20,7 +20,6 @@ Memory knobs (lower if you hit CUDA OOM):
 """
 import argparse
 import os
-import shutil
 import subprocess
 import sys
 
@@ -67,6 +66,32 @@ def reconcile_masks(mask_dir, n_frames):
         print(f"  trimmed masks {len(masks)} -> {n_frames}")
 
 
+def _mux_audio(video_only, source, out_path):
+    """Copy the source's audio track onto the (silent) processed video without
+    re-encoding either stream -> audio stays bit-exact and it's near-instant.
+    Falls back to the video-only file if the source has no audio or mux fails."""
+    import imageio_ffmpeg
+    try:
+        import av
+        c = av.open(source)
+        has_audio = any(s.type == "audio" for s in c.streams)
+        c.close()
+    except Exception:
+        has_audio = False
+    if not has_audio:
+        os.replace(video_only, out_path)
+        return
+    ff = imageio_ffmpeg.get_ffmpeg_exe()
+    for acodec in ("copy", "aac"):       # try lossless stream-copy, else re-encode audio
+        cmd = [ff, "-y", "-i", video_only, "-i", source,
+               "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy",
+               "-c:a", acodec, "-shortest", out_path]
+        if subprocess.run(cmd, capture_output=True).returncode == 0:
+            os.remove(video_only)
+            return
+    os.replace(video_only, out_path)     # mux failed -> ship the video-only result
+
+
 def composite_native(original, inpainted, mask_dir, out_path):
     """Keep the full-resolution original everywhere and overlay ONLY the
     inpainted watermark region (upscaled + feathered). Result is native
@@ -92,7 +117,14 @@ def composite_native(original, inpainted, mask_dir, out_path):
     rdr_o = iio.get_reader(original)
     rdr_i = iio.get_reader(inpainted)
     fps = rdr_o.get_meta_data().get("fps", 24)
-    wtr = iio.get_writer(out_path, fps=fps, quality=8, macro_block_size=1)
+    # Lossless x264 (-qp 0): outside the watermark box the composited frame is
+    # byte-identical to the original, so a lossy re-encode would needlessly soften the
+    # WHOLE untouched frame (the old quality=8 -> CRF 10 pass did exactly that).
+    # -preset veryfast keeps it lossless AND faster than the old encoder. Audio is
+    # muxed back after (this writer produces a silent track).
+    tmp_out = out_path + ".noaudio.mp4"
+    wtr = iio.get_writer(tmp_out, fps=fps, quality=None, macro_block_size=1,
+                         output_params=["-qp", "0", "-preset", "veryfast"])
     static = len(masks) == 1
     mcache = None
     last_i = None
@@ -113,6 +145,7 @@ def composite_native(original, inpainted, mask_dir, out_path):
         out = fo.astype(np.float32) * (1 - m) + fi.astype(np.float32) * m
         wtr.append_data(np.clip(out, 0, 255).astype(np.uint8))
     wtr.close(); rdr_o.close(); rdr_i.close()
+    _mux_audio(tmp_out, original, out_path)
 
 
 def main():
@@ -169,11 +202,12 @@ def main():
     if not os.path.isfile(produced):
         sys.exit(f"Expected output not found: {produced}")
     final = os.path.join(os.path.dirname(video), f"{name}_clean.mp4")
-    if args.resize != 1.0:
-        print("Compositing inpainted region back onto full-res original...")
-        composite_native(video, produced, mask_dir, final)
-    else:
-        shutil.copyfile(produced, final)
+    # Always composite (even at --resize 1.0): paste ONLY the inpainted watermark patch
+    # onto the untouched original and re-encode losslessly. Copying inpaint_out.mp4
+    # directly would ship ProPainter's whole-frame quality=7 (CRF 15) re-encode, which
+    # softens the entire video.
+    print("Compositing inpainted region onto full-res original (lossless)...")
+    composite_native(video, produced, mask_dir, final)
     print(f"\nDone -> {final}")
 
 

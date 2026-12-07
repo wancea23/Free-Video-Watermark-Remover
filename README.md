@@ -15,7 +15,7 @@ Tuned to run on **8 GB GPUs** (e.g. RTX 3060 Ti) at full output resolution.
 
 ```
  your video ──▶ make_mask.py ──▶ ProPainter ──▶ composite ──▶ <name>_clean.mp4
-                (draw a box)      (inpaint)      (native res)
+                (draw a box)      (inpaint)      (native, lossless +audio)
 ```
 
 1. **Mask** — `make_mask.py` shows one frame; you drag a box around the watermark.
@@ -23,10 +23,11 @@ Tuned to run on **8 GB GPUs** (e.g. RTX 3060 Ti) at full output resolution.
    - *Moving* watermark → a CSRT tracker follows the box and writes a per-frame mask.
 2. **Inpaint** — ProPainter removes the masked region on every frame and fills it
    using optical-flow propagation from neighbouring frames + a transformer.
-3. **Composite** *(when `--resize` < 1.0)* — processing happens at reduced resolution
-   for speed/VRAM, but only the small inpainted **watermark region** is pasted back
-   (upscaled + feathered) onto the untouched full-resolution original. Everything
-   outside the watermark stays pixel-perfect native.
+3. **Composite** *(always)* — only the small inpainted **watermark region** is pasted
+   back (feathered, and upscaled when processing was downscaled) onto the untouched
+   full-resolution original. The result is re-encoded **losslessly** (x264 `-qp 0`), so
+   everything outside the watermark stays pixel-perfect native — no whole-frame quality
+   loss — and the original **audio track is preserved** (stream-copied back in).
 
 ---
 
@@ -98,7 +99,8 @@ ProPainter holds **every frame's optical flow in VRAM at once**. On 8 GB, full
 resolution overflows into shared system memory and the run slows ~10–20× (you'll see
 the per-clip time climb from ~2 s to 100 s+). The fix is to lower the **processing**
 resolution — and because the composite step pastes only the watermark region back onto
-the native original, there is **no visible quality loss**:
+the native original and re-encodes losslessly, there is **no quality loss** outside the
+watermark (only the small reconstructed patch is processed at reduced res):
 
 ```bash
 python remove.py -i clip.mp4 --static --frame 230 --resize 0.5
@@ -123,6 +125,8 @@ fitting in VRAM; if it keeps climbing, drop `--resize`. Close other GPU apps fir
 - Give the box a little margin; the inpaint blends better with context around it.
 - Works on **visible overlays** (logos, captions, burned-in text). It does **not**
   remove invisible/forensic watermarks.
+- Output is **lossless** (x264 `-qp 0`), so `<name>_clean.mp4` can be larger than the
+  source — expected, and the price of not recompressing the untouched parts of the frame.
 - Use only on content you own or have the rights to edit.
 
 ---
